@@ -50,6 +50,78 @@ def _test_bathymetry_tif():
     return bathymetry_tif
 
 
+def _test_runner_args():
+    """Track, time offset, areas, centroids and topography path of a small example event"""
+    # track and centroids are taken from the integration test
+    track = xr.Dataset(
+        {
+            "radius_max_wind": ("time", [15.0, 15, 15, 15, 15, 17, 20, 20]),
+            "radius_oci": ("time", [202.0, 202, 202, 202, 202, 202, 202, 202]),
+            "max_sustained_wind": ("time", [105.0, 97, 90, 85, 80, 72, 65, 66]),
+            "central_pressure": (
+                "time",
+                [944.0, 950, 956, 959, 963, 968, 974, 975],
+            ),
+            "time_step": ("time", np.full((8,), 3, dtype=np.float64)),
+        },
+        coords={
+            "time": np.arange(
+                "2010-02-05T09:00",
+                "2010-02-06T09:00",
+                np.timedelta64(3, "h"),
+                dtype="datetime64[ns]",
+            ),
+            "lat": (
+                "time",
+                [-26.33, -25.54, -24.79, -24.05, -23.35, -22.7, -22.07, -21.50],
+            ),
+            "lon": (
+                "time",
+                [
+                    -147.27,
+                    -148.0,
+                    -148.51,
+                    -148.95,
+                    -149.41,
+                    -149.85,
+                    -150.27,
+                    -150.56,
+                ],
+            ),
+        },
+        attrs={
+            "sid": "2010029S12177_test",
+        },
+    )
+    centroids = np.array(
+        [
+            [-23.8908, -149.8048],
+            [-23.8628, -149.7431],
+            [-23.7032, -149.3850],
+            [-23.7183, -149.2211],
+            [-23.5781, -149.1434],
+            [-23.5889, -148.8824],
+            [-23.2351, -149.9070],
+            [-23.2049, -149.7927],
+        ]
+    )
+    time_offset = track["time"].values[3]
+    areas = {
+        "period": (track["time"].values[0], track["time"].values[-1]),
+        "time_mask": np.ones_like(track["time"].values, dtype=bool),
+        "time_mask_buffered": np.ones_like(track["time"].values, dtype=bool),
+        "wind_area": (-151.0, -25.0, -147.0, -22.0),
+        "landfall_area": (-150.0, -24.0, -148.0, -23.0),
+        "surge_areas": [
+            (-150.0, -24.3, -149.0, -23.0),
+            (-149.0, -24.0, -148.0, -22.6),
+        ],
+        "centroid_mask": np.ones_like(centroids[:, 0], dtype=bool),
+    }
+    topo_path = _test_bathymetry_tif()
+    return track, time_offset, areas, centroids, topo_path
+
+
 class TestFuncs(unittest.TestCase):
     """Test helper functions"""
 
@@ -147,78 +219,9 @@ class TestRunner(unittest.TestCase):
     @unittest.skipIf(sys.platform.startswith("win"), "does not run on Windows")
     def test_init(self):
         """Test object initialization"""
-        # track and centroids are taken from the integration test
-        track = xr.Dataset(
-            {
-                "radius_max_wind": ("time", [15.0, 15, 15, 15, 15, 17, 20, 20]),
-                "radius_oci": ("time", [202.0, 202, 202, 202, 202, 202, 202, 202]),
-                "max_sustained_wind": ("time", [105.0, 97, 90, 85, 80, 72, 65, 66]),
-                "central_pressure": (
-                    "time",
-                    [944.0, 950, 956, 959, 963, 968, 974, 975],
-                ),
-                "time_step": ("time", np.full((8,), 3, dtype=np.float64)),
-            },
-            coords={
-                "time": np.arange(
-                    "2010-02-05T09:00",
-                    "2010-02-06T09:00",
-                    np.timedelta64(3, "h"),
-                    dtype="datetime64[ns]",
-                ),
-                "lat": (
-                    "time",
-                    [-26.33, -25.54, -24.79, -24.05, -23.35, -22.7, -22.07, -21.50],
-                ),
-                "lon": (
-                    "time",
-                    [
-                        -147.27,
-                        -148.0,
-                        -148.51,
-                        -148.95,
-                        -149.41,
-                        -149.85,
-                        -150.27,
-                        -150.56,
-                    ],
-                ),
-            },
-            attrs={
-                "sid": "2010029S12177_test",
-            },
-        )
-        centroids = np.array(
-            [
-                [-23.8908, -149.8048],
-                [-23.8628, -149.7431],
-                [-23.7032, -149.3850],
-                [-23.7183, -149.2211],
-                [-23.5781, -149.1434],
-                [-23.5889, -148.8824],
-                [-23.2351, -149.9070],
-                [-23.2049, -149.7927],
-            ]
-        )
-        time_offset = track["time"].values[3]
-        areas = {
-            "period": (track["time"].values[0], track["time"].values[-1]),
-            "time_mask": np.ones_like(track["time"].values, dtype=bool),
-            "time_mask_buffered": np.ones_like(track["time"].values, dtype=bool),
-            "wind_area": (-151.0, -25.0, -147.0, -22.0),
-            "landfall_area": (-150.0, -24.0, -148.0, -23.0),
-            "surge_areas": [
-                (-150.0, -24.3, -149.0, -23.0),
-                (-149.0, -24.0, -148.0, -22.6),
-            ],
-            "centroid_mask": np.ones_like(centroids[:, 0], dtype=bool),
-        }
-        topo_path = _test_bathymetry_tif()
         with tempfile.TemporaryDirectory() as base_dir:
             base_dir = pathlib.Path(base_dir)
-            runner = GeoClawRunner(
-                base_dir, track, time_offset, areas, centroids, topo_path
-            )
+            runner = GeoClawRunner(base_dir, *_test_runner_args())
 
             # creates a new directory in the `base_dir`, with name referring to the time offset
             contents = list(base_dir.iterdir())
@@ -241,8 +244,131 @@ class TestRunner(unittest.TestCase):
                 self.assertIn(i, contents)
 
 
+@unittest.skipIf(sys.platform.startswith("win"), "does not run on Windows")
+class TestGauges(unittest.TestCase):
+    """Test the gauge settings of the GeoClawRunner class (without running GeoClaw)"""
+
+    # the second gauge is outside of the model domain
+    gauges = [(-23.89, -149.80), (50.0, 10.0)]
+    settings = {
+        "gauge_dt_s": 600,
+        "gauge_q_fields": (0, 1, 2),
+        "gauge_aux_fields": (0, 3, 4, 5, 6),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        setup_clawpack()
+        cls.runner_args = _test_runner_args()
+
+    def setUp(self):
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        self.base_dir = pathlib.Path(tmp_dir.name)
+
+    def _runner(self, **kwargs):
+        return GeoClawRunner(
+            self.base_dir, *self.runner_args, **{"gauges": self.gauges, **kwargs}
+        )
+
+    def _write_gauge(self, runner, values):
+        """Write a GeoClaw gauge file for the first gauge, with one row per variable"""
+        from clawpack.pyclaw.gauges import GaugeSolution
+
+        out_dir = runner.work_dir / "_output"
+        out_dir.mkdir()
+        gauge = GaugeSolution()
+        gauge.id = 1
+        gauge.location = self.gauges[0][::-1]
+        gauge.t = np.array([-600.0, 0.0, 600.0])
+        gauge.level = np.array([5, 6, 6])
+        gauge.q = np.array(values, dtype=float)
+        gauge.write(path=out_dir)
+
+    def test_default_fields(self):
+        """By default, only the water depth and the water level are recorded"""
+        runner = self._runner()
+        self._write_gauge(runner, [[1, 2, 3], [0.5, 1.5, 2.5]])
+        runner.read_gauge_data()
+        gauge = runner.gauge_data[0]
+        np.testing.assert_allclose(gauge["height_above_ground"], [1, 2, 3])
+        np.testing.assert_allclose(gauge["height_above_geoid"], [0.5, 1.5, 2.5])
+        self.assertAlmostEqual(gauge["topo_height"], -0.5)
+        np.testing.assert_array_equal(
+            gauge["time"],
+            runner.time_offset + np.array([-600, 0, 600]) * np.timedelta64(1, "s"),
+        )
+        self.assertNotIn("momentum_east", gauge)
+        self.assertFalse(runner.gauge_data[1]["in_domain"])
+
+    def test_additional_fields(self):
+        """The water level is identified correctly if additional fields are recorded"""
+        runner = self._runner(**self.settings)
+        # order in GeoClaw output: q fields, water level, aux fields
+        names = [
+            "height_above_ground",
+            "momentum_east",
+            "momentum_north",
+            "height_above_geoid",
+            "topo",
+            "friction",
+            "wind_east",
+            "wind_north",
+            "pressure",
+        ]
+        values = np.arange(27).reshape(9, 3)
+        self._write_gauge(runner, values)
+        runner.read_gauge_data()
+        for name, row in zip(names, values):
+            np.testing.assert_allclose(runner.gauge_data[0][name], row, err_msg=name)
+        self.assertAlmostEqual(runner.gauge_data[0]["topo_height"], 9)
+
+    def test_duplicate_fields(self):
+        """Duplicate and unsorted field numbers are handled like GeoClaw does"""
+        runner = self._runner(gauge_q_fields=(1, 0, 0), gauge_aux_fields=(4, 4))
+        self._write_gauge(runner, [[1, 2, 3], [7, 7, 7], [4, 5, 6], [30, 31, 32]])
+        runner.read_gauge_data()
+        gauge = runner.gauge_data[0]
+        np.testing.assert_allclose(gauge["momentum_east"], [7, 7, 7])
+        np.testing.assert_allclose(gauge["height_above_geoid"], [4, 5, 6])
+        np.testing.assert_allclose(gauge["wind_east"], [30, 31, 32])
+
+    def test_invalid_fields(self):
+        """Unknown fields and a missing water depth are rejected"""
+        for kwargs in [
+            {"gauge_q_fields": (1, 2)},
+            {"gauge_q_fields": (0, 3)},
+            {"gauge_aux_fields": (7,)},
+        ]:
+            with self.subTest(**kwargs), self.assertRaises(ValueError):
+                self._runner(**kwargs)
+
+    def test_resume(self):
+        """Resuming is only possible with the same gauge settings"""
+        self._runner(**self.settings)
+        runner = self._runner(**self.settings)
+        self.assertEqual([g["in_domain"] for g in runner.gauge_data], [True, False])
+        for changed in [
+            {"gauge_dt_s": 0},
+            {"gauge_q_fields": (0,)},
+            {"gauge_aux_fields": ()},
+        ]:
+            with self.subTest(**changed):
+                with self.assertRaisesRegex(ValueError, "Cannot resume"):
+                    self._runner(**{**self.settings, **changed})
+
+    def test_resume_without_gauges(self):
+        """The gauge settings are irrelevant if there are no gauges in the domain"""
+        for i, gauges in enumerate([None, self.gauges[1:]]):
+            with self.subTest(gauges=gauges):
+                self.base_dir = self.base_dir / str(i)
+                self._runner(gauges=gauges)
+                self._runner(gauges=gauges, **self.settings)
+
+
 # Execute Tests
 if __name__ == "__main__":
     TESTS = unittest.TestLoader().loadTestsFromTestCase(TestFuncs)
     TESTS.addTests(unittest.TestLoader().loadTestsFromTestCase(TestRunner))
+    TESTS.addTests(unittest.TestLoader().loadTestsFromTestCase(TestGauges))
     unittest.TextTestRunner(verbosity=2).run(TESTS)
