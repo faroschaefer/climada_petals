@@ -229,7 +229,8 @@ class TCSurgeGeoClaw(Hazard):
                 always recorded. Default: (0,)
             gauge_aux_fields : tuple of int
                 GeoClaw aux variables recorded at the gauges (0-based): 0 topography, 1 capacity,
-                2 length ratio, 3 friction, 4 wind east, 5 wind north, 6 pressure. Default: ()
+                2 latitude of the lower cell edge in radians, 3 friction, 4 wind east,
+                5 wind north, 6 pressure. Default: ()
             output_freq_s : float
                 Frequency of writing GeoClaw output files (for debug use) in 1/seconds. No output
                 files are written if the value is 0.0. Default: 0.0

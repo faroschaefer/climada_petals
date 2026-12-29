@@ -58,7 +58,7 @@ GAUGE_Q_FIELDS = {
 GAUGE_AUX_FIELDS = {
     0: "topo",  # ground/sea floor height of the GeoClaw cell (cell average on its level)
     1: "capacity",  # cell area factor for lat-lon grids
-    2: "length_ratio",  # cell length factor for lat-lon grids
+    2: "lat_lower_edge_rad",  # latitude of the lower cell edge in radians
     3: "friction",  # Manning coefficient
     4: "wind_east",
     5: "wind_north",
