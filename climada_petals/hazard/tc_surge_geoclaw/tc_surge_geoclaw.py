@@ -35,7 +35,7 @@ from climada import CONFIG
 from climada.hazard import Centroids, Hazard, TropCyclone, TCTracks
 from climada.hazard.tc_tracks import estimate_rmw, estimate_roci
 import climada.util.coordinates as u_coord
-from .geoclaw_runner import GeoClawRunner
+from .geoclaw_runner import GAUGE_AUX_FIELDS, GAUGE_Q_FIELDS, GeoClawRunner
 from .setup_clawpack import setup_clawpack
 from .tc_surge_events import TCSurgeEvents
 
@@ -82,8 +82,9 @@ class TCSurgeGeoClaw(Hazard):
         * 'SA' South Atlantic
     gauge_data : list of lists of dicts
         For each storm and each gauge, a dict containing the `location` of the gauge, and
-        (for each landfall event) `base_sea_level`, `topo_height`, `time`, `height_above_geoid`,
-        `height_above_ground`, and `amr_level` information.
+        (for each landfall event) `time_offset`, `base_sea_level`, `topo_height`, `time`,
+        `height_above_geoid`, `height_above_ground`, and `amr_level` information, plus any
+        additional fields chosen in `from_tc_tracks`.
         Due to this format, this data will NOT be stored when using `write_hdf5`. However, you
         can manually pickle it in a separate file using the `write_gauge_data` method.
     """
@@ -124,8 +125,9 @@ class TCSurgeGeoClaw(Hazard):
             * 'SA' South Atlantic
         gauge_data : list of lists of dicts
             For each storm and each gauge, a dict containing the `location` of the gauge, and
-            (for each landfall event) `base_sea_level`, `topo_height`, `time`,
-            `height_above_geoid`, `height_above_ground`, and `amr_level` information.
+            (for each landfall event) `time_offset`, `base_sea_level`, `topo_height`, `time`,
+            `height_above_geoid`, `height_above_ground`, and `amr_level` information, plus any
+            additional fields chosen in `from_tc_tracks`.
             Due to this format, this data will NOT be stored when using `write_hdf5`. However, you
             can manually pickle it in a separate file using the `write_gauge_data` method.
         """
@@ -218,6 +220,17 @@ class TCSurgeGeoClaw(Hazard):
                 (reflecting, solid wall boundary conditions). For more information about the
                 possible settings, see the chapter "Boundary conditions" in the Clawpack
                 documentation. Default: "extrap"
+            gauge_dt_s : float
+                Minimum time in seconds between two recorded gauge values. With 0.0, gauges
+                record at every GeoClaw time step. Default: 0.0
+            gauge_q_fields : tuple of int
+                GeoClaw state variables recorded at the gauges (0-based): 0 height above ground
+                (required), 1 momentum east, 2 momentum north. The water level above geoid is
+                always recorded. Default: (0,)
+            gauge_aux_fields : tuple of int
+                GeoClaw aux variables recorded at the gauges (0-based): 0 topography, 1 capacity,
+                2 latitude of the lower cell edge in radians, 3 friction, 4 wind east,
+                5 wind north, 6 pressure. Default: ()
             output_freq_s : float
                 Frequency of writing GeoClaw output files (for debug use) in 1/seconds. No output
                 files are written if the value is 0.0. Default: 0.0
@@ -463,10 +476,16 @@ def _geoclaw_surge_from_track(
         Surge height in meters.
     gauge_data : list of dicts
         For each gauge, a dict containing the `location` of the gauge, and (for each surge event)
-        `base_sea_level`, `topo_height`, `time`, `height_above_geoid`, `height_above_ground`,
-        and `amr_level` information.
+        `time_offset`, `base_sea_level`, `topo_height`, `time`, `height_above_geoid`,
+        `height_above_ground`, and `amr_level` information, plus the fields chosen with the
+        GeoClaw runner options `gauge_q_fields` and `gauge_aux_fields`. Events without data for
+        a gauge are skipped. The `time_offset` (start of the landfall event's period) tells which
+        event an entry belongs to. Note that simulations start earlier than that.
     """
     geoclaw_kwargs = {} if geoclaw_kwargs is None else geoclaw_kwargs
+    gauge_extra_fields = [
+        GAUGE_Q_FIELDS[i] for i in sorted(set(geoclaw_kwargs.get("gauge_q_fields", (0,)))) if i != 0
+    ] + [GAUGE_AUX_FIELDS[i] for i in sorted(set(geoclaw_kwargs.get("gauge_aux_fields", ())))]
 
     gauges = geoclaw_kwargs.get("gauges")
     gauges = [] if gauges is None else gauges
@@ -475,12 +494,14 @@ def _geoclaw_surge_from_track(
     gauge_data = [
         {
             "location": g,
+            "time_offset": [],
             "base_sea_level": [],
             "topo_height": [],
             "time": [],
             "height_above_ground": [],
             "height_above_geoid": [],
             "amr_level": [],
+            **{name: [] for name in gauge_extra_fields},
         }
         for g in gauges
     ]
@@ -601,6 +622,8 @@ def _geoclaw_surge_from_track(
             surge_h.append(event_surge_h)
             for igauge, new_gauge_data in enumerate(runner.gauge_data):
                 if len(new_gauge_data["time"]) > 0:
+                    # identifies the event since events without data are skipped
+                    gauge_data[igauge]["time_offset"].append(runner.time_offset)
                     for var in [
                         "base_sea_level",
                         "topo_height",
@@ -608,6 +631,7 @@ def _geoclaw_surge_from_track(
                         "height_above_ground",
                         "height_above_geoid",
                         "amr_level",
+                        *gauge_extra_fields,
                     ]:
                         gauge_data[igauge][var].append(new_gauge_data[var])
 

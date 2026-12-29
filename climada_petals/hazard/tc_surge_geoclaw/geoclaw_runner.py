@@ -48,6 +48,24 @@ from .setup_clawpack import clawpack_info
 
 LOGGER = logging.getLogger(__name__)
 
+GAUGE_Q_FIELDS = {
+    0: "height_above_ground",  # h: water depth above ground or sea floor
+    1: "momentum_east",  # hu
+    2: "momentum_north",  # hv
+}
+"""Names under which the GeoClaw state variables (q, 0-based) are stored in gauge data."""
+
+GAUGE_AUX_FIELDS = {
+    0: "topo",  # ground/sea floor height of the GeoClaw cell (cell average on its level)
+    1: "capacity",  # cell area factor for lat-lon grids
+    2: "lat_lower_edge_rad",  # latitude of the lower cell edge in radians
+    3: "friction",  # Manning coefficient
+    4: "wind_east",
+    5: "wind_north",
+    6: "pressure",
+}
+"""Names under which the GeoClaw aux variables (0-based) are stored in gauge data."""
+
 
 class GeoClawRunner:
     """ "Wrapper for work directory setup and running of GeoClaw simulations.
@@ -76,6 +94,9 @@ class GeoClawRunner:
         boundary_conditions: str = "extrap",
         output_freq_s: float = 0.0,
         recompile: bool = False,
+        gauge_dt_s: float = 0.0,
+        gauge_q_fields: Tuple[int, ...] = (0,),
+        gauge_aux_fields: Tuple[int, ...] = (),
     ):
         """Initialize GeoClaw working directory with ClawPack rundata
 
@@ -124,8 +145,27 @@ class GeoClawRunner:
             If True, force the GeoClaw Fortran code to be recompiled. Note that, without
             recompilation, changes to environment variables like FC, FFLAGS or OMP_NUM_THREADS are
             ignored! Default: False
+        gauge_dt_s : float, optional
+            Minimum time in seconds between two recorded gauge values (GeoClaw's
+            ``min_time_increment``). With 0.0, gauges record at every time step. Default: 0.0
+        gauge_q_fields : tuple of int, optional
+            GeoClaw state variables to record at the gauges (0-based), see ``GAUGE_Q_FIELDS``.
+            Must contain 0. The water level above geoid is always recorded. Default: (0,)
+        gauge_aux_fields : tuple of int, optional
+            GeoClaw aux variables to record at the gauges (0-based), see ``GAUGE_AUX_FIELDS``.
+            Default: ()
         """
         self.recompile = recompile
+        if 0 not in gauge_q_fields:
+            raise ValueError("gauge_q_fields must contain 0 (height above ground)")
+        unknown = set(gauge_q_fields) - set(GAUGE_Q_FIELDS)
+        unknown |= {f"aux {i}" for i in set(gauge_aux_fields) - set(GAUGE_AUX_FIELDS)}
+        if unknown:
+            raise ValueError(f"Unknown gauge fields: {sorted(map(str, unknown))}")
+        self.gauge_dt_s = gauge_dt_s
+        # GeoClaw writes each field once, in ascending order
+        self.gauge_q_fields = sorted(set(gauge_q_fields))
+        self.gauge_aux_fields = sorted(set(gauge_aux_fields))
 
         gauges = [] if gauges is None else gauges
 
@@ -159,6 +199,7 @@ class GeoClawRunner:
                 "height_above_geoid": [],
                 "amr_level": [],
                 "in_domain": True,
+                **{name: [] for name in self.gauge_extra_fields()},
             }
             for g in gauges
         ]
@@ -297,8 +338,18 @@ include $(CLAW)/clawutil/src/Makefile.common
         self.surge_h[:] = fgmax_grid.h
         self.surge_h[fgmax_grid.arrival_time.mask] = 0
 
+    def gauge_extra_fields(self) -> List[str]:
+        """Names of the recorded gauge fields beyond depth and water level."""
+        return [GAUGE_Q_FIELDS[i] for i in self.gauge_q_fields if i != 0] + [
+            GAUGE_AUX_FIELDS[i] for i in self.gauge_aux_fields
+        ]
+
     def read_gauge_data(self) -> None:
-        """Read gauge output data from GeoClaw working directory."""
+        """Read gauge output data from GeoClaw working directory.
+
+        GeoClaw writes, per sample: the chosen q fields, then eta (water level above geoid),
+        then the chosen aux fields. The row of each field follows from that order.
+        """
         # pylint: disable=import-outside-toplevel
         from clawpack.pyclaw.gauges import GaugeSolution
 
@@ -313,12 +364,21 @@ include $(CLAW)/clawutil/src/Makefile.common
                 g = GaugeSolution(gauge_id=i_gauge + 1, path=outdir)
             if g.t is None:
                 continue
+            n_q = len(self.gauge_q_fields)
+            row_h, row_eta = self.gauge_q_fields.index(0), n_q
             gauge["time"] = self.time_offset + g.t * np.timedelta64(1, "s")
             mask_amr_max = g.level == g.level.max()
-            gauge["topo_height"] = (g.q[1, mask_amr_max] - g.q[0, mask_amr_max]).mean()
-            gauge["height_above_ground"] = g.q[0, :]
-            gauge["height_above_geoid"] = g.q[1, :]
+            gauge["topo_height"] = (
+                g.q[row_eta, mask_amr_max] - g.q[row_h, mask_amr_max]
+            ).mean()
+            gauge["height_above_ground"] = g.q[row_h, :]
+            gauge["height_above_geoid"] = g.q[row_eta, :]
             gauge["amr_level"] = g.level
+            for row, i_q in enumerate(self.gauge_q_fields):
+                if i_q != 0:
+                    gauge[GAUGE_Q_FIELDS[i_q]] = g.q[row, :]
+            for row, i_aux in enumerate(self.gauge_aux_fields, start=n_q + 1):
+                gauge[GAUGE_AUX_FIELDS[i_aux]] = g.q[row, :]
 
     def write_rundata(self) -> None:
         """Create rundata config files in work directory or read if already existent."""
@@ -331,6 +391,44 @@ include $(CLAW)/clawutil/src/Makefile.common
             self._set_rundata_gauges()
             with contextlib.redirect_stdout(None):
                 self.rundata.write(out_dir=self.work_dir)
+
+    def _check_gauge_settings(self) -> None:
+        """Raise an error if an existing work directory uses different gauge settings
+
+        When resuming, GeoClaw keeps using the existing "gauges.data", and Clawpack doesn't read
+        the format settings back from that file. If they differ from the requested settings, the
+        gauge output would be misinterpreted.
+        """
+        path = self.work_dir / "gauges.data"
+        sections = {}
+        name = None
+        for line in path.read_text().splitlines():
+            if line.startswith("#"):
+                name = line.strip("# ")
+                sections[name] = []
+            elif name is not None and line.strip():
+                sections[name].append(line.split())
+
+        def _fields(section):
+            # one line of True/False flags per gauge, the settings are the same for all gauges
+            return [i for i, flag in enumerate(sections[section][0]) if flag == "True"]
+
+        existing = {
+            "gauge_dt_s": float(sections["Minimum output increment"][0][0]),
+            "gauge_q_fields": _fields("q fields"),
+            "gauge_aux_fields": _fields("aux fields"),
+        }
+        requested = {
+            "gauge_dt_s": float(self.gauge_dt_s),
+            "gauge_q_fields": self.gauge_q_fields,
+            "gauge_aux_fields": self.gauge_aux_fields,
+        }
+        if existing != requested:
+            raise ValueError(
+                f"Cannot resume in {self.work_dir}: it was created with the gauge settings"
+                f" {existing}, but {requested} was requested. Use the same settings, or start a"
+                " new run."
+            )
 
     def _read_rundata(self) -> bool:
         """Read rundata object from files, return whether it was succesful
@@ -363,6 +461,8 @@ include $(CLAW)/clawutil/src/Makefile.common
         gauge_nos = [g_no for g_no, _, _, _, _ in self.rundata.gaugedata.gauges]
         for i_gauge, gauge in enumerate(self.gauge_data):
             gauge["in_domain"] = i_gauge + 1 in gauge_nos
+        if len(gauge_nos) > 0:
+            self._check_gauge_settings()
 
         # resume from checkpoint if it exists and the previous run didn't finish
         chk_files = list(self.work_dir.glob("_output/fort.chk*"))
@@ -595,8 +695,11 @@ include $(CLAW)/clawutil/src/Makefile.common
             self.rundata.gaugedata.gauges.append(
                 [i_gauge + 1, lon, lat, clawdata.t0, clawdata.tfinal]
             )
+        gaugedata = self.rundata.gaugedata
+        gaugedata.min_time_increment = float(self.gauge_dt_s)
         # q[0]: height above topography (above ground, where ground might be sea floor)
-        self.rundata.gaugedata.q_out_fields = [0]
+        gaugedata.q_out_fields = list(self.gauge_q_fields)
+        gaugedata.aux_out_fields = list(self.gauge_aux_fields) or "none"
 
 
 def _climada_xarray_to_geoclaw_storm(
